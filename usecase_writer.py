@@ -17,4 +17,8 @@ def generate_use_case(title: str, actor: str, description: str = "", preconditio
         lines.append("\nAlternate Flows:")
         for idx, af in enumerate(alt_flows, start=1):
             lines.append(f"  {idx}. {af}")
+    lines.append("\nSuccess Criteria:")
+    lines.append("  - The primary objective is completed without user confusion.")
+    lines.append("  - The system reaches a correct, observable end state.")
+    lines.append("  - Errors and edge cases are handled safely and clearly.")
     return "\n".join(lines)

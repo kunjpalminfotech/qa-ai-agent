@@ -1,8 +1,15 @@
 import argparse
+import sys
+
+# Ensure stdout uses utf-8 to prevent UnicodeEncodeError on Windows
+if sys.stdout.encoding != 'utf-8':
+    sys.stdout.reconfigure(encoding='utf-8')
+
 from clickup_generator import generate_clickup_ticket, ticket_to_markdown, ticket_to_clickup_json
 from testcase_writer import simple_testcases_from_criteria, write_testcases_csv
 from usecase_writer import generate_use_case
 from reviewer_agent import review_with_llm
+from qa_ai_workflow import qa_workflow
 
 
 def cmd_gen_ticket(args):
@@ -45,6 +52,17 @@ def cmd_review_story(args):
     print(result)
 
 
+def cmd_qa_pipeline(args):
+    result = qa_workflow(args.title, args.desc or "", args.criteria or "")
+    print("\n=== Gap Analysis ===\n")
+    print(result["review"])
+    print("\n=== Use Case ===\n")
+    print(result["use_case"])
+    print("\n=== Test Cases ===\n")
+    for tc in result["test_cases"]:
+        print(f"{tc['TC ID']} | {tc['Test Case Title']} | {tc['Expected Result']}")
+
+
 def main():
     p = argparse.ArgumentParser(description="QA AI Agent CLI")
     sub = p.add_subparsers(dest='cmd')
@@ -79,6 +97,12 @@ def main():
     g4.add_argument('--desc', default=None)
     g4.add_argument('--criteria', default=None)
     g4.set_defaults(func=cmd_review_story)
+
+    g5 = sub.add_parser('qa_pipeline')
+    g5.add_argument('--title', required=True)
+    g5.add_argument('--desc', default=None)
+    g5.add_argument('--criteria', default=None)
+    g5.set_defaults(func=cmd_qa_pipeline)
 
     args = p.parse_args()
     if not hasattr(args, 'func'):
