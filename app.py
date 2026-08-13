@@ -1,4 +1,5 @@
 import os
+import sys
 
 import streamlit as st
 from dotenv import load_dotenv
@@ -11,7 +12,7 @@ from clickup_service import (
     parse_clickup_task_id,
 )
 from qa_ai_workflow import build_use_case_from_story, qa_workflow
-from reviewer_agent import get_provider_status, review_with_llm
+from reviewer_agent import get_provider_status, review_gap_summary, review_with_llm
 from testcase_writer import (
     build_traceability_matrix,
     simple_testcases_from_criteria,
@@ -21,13 +22,16 @@ from testcase_writer import (
 
 load_dotenv()
 
+# Ensure stdout uses utf-8 to prevent UnicodeEncodeError on Windows
+if sys.stdout.encoding != "utf-8":
+    sys.stdout.reconfigure(encoding="utf-8")
+
 st.set_page_config(
     page_title="QA AI Agent",
     page_icon="QA",
     layout="wide",
     initial_sidebar_state="expanded",
 )
-
 
 def apply_theme() -> None:
     st.markdown(
@@ -56,9 +60,26 @@ def apply_theme() -> None:
         font-family: 'Outfit', sans-serif !important;
     }
 
-    /* Hide default Streamlit clutter */
-    header[data-testid="stHeader"], [data-testid="stToolbar"], [data-testid="stDecoration"], #MainMenu, footer {
+    /* Hide default Streamlit clutter.
+       NOTE: [data-testid="stToolbar"] must NOT be hidden — it hosts the
+       sidebar expand/collapse buttons (stSidebarCollapseButton /
+       stExpandSidebarButton). Hiding it made the sidebar impossible to reopen
+       once collapsed, which was a shipped bug. */
+    header[data-testid="stHeader"], [data-testid="stDecoration"], #MainMenu, footer {
         display: none !important;
+    }
+
+    /* Sidebar collapse/expand controls stay visible and styled */
+    [data-testid="stSidebarCollapseButton"],
+    [data-testid="stExpandSidebarButton"] {
+        color: var(--muted) !important;
+        border-radius: 8px !important;
+        transition: color 0.2s ease, background 0.2s ease;
+    }
+    [data-testid="stSidebarCollapseButton"]:hover,
+    [data-testid="stExpandSidebarButton"]:hover {
+        color: #ffffff !important;
+        background: rgba(255, 255, 255, 0.08) !important;
     }
 
     /* Background with subtle gradient meshes */
@@ -158,43 +179,48 @@ def apply_theme() -> None:
         background: var(--surface) !important; border: 1px solid var(--border) !important; border-radius: 16px !important;
         backdrop-filter: blur(10px); padding: 24px !important; margin-bottom: 24px !important;
     }
-    
-    div[data-baseweb="input"],
-    div[data-baseweb="textarea"],
-    div[data-baseweb="select"] > div {
-        background: rgba(0,0,0,0.3) !important; 
-        border: 1px solid var(--border-strong) !important; 
-        border-radius: 10px !important; 
-        box-shadow: inset 0 2px 4px rgba(0,0,0,0.2) !important;
-        transition: all 0.2s ease;
-    }
-    
-    [data-testid="stTextInput"] input, 
-    [data-testid="stTextArea"] textarea {
-        background: transparent !important; 
-        color: #fff !important; 
-        -webkit-text-fill-color: #fff !important;
-        padding: 12px 16px !important;
-    }
-    
-    div[data-baseweb="input"]:focus-within, 
-    div[data-baseweb="textarea"]:focus-within, 
-    div[data-baseweb="select"] > div:focus-within {
-        border-color: var(--primary) !important; 
-        box-shadow: 0 0 0 3px var(--primary-glow) !important; 
-        background: rgba(0,0,0,0.5) !important;
-    }
-    
-    /* Fix icons inside inputs (like the eye icon for passwords) */
-    div[data-baseweb="input"] > div {
-        background: transparent !important;
-    }
-    
-    div[data-baseweb="select"] span, div[data-baseweb="select"] svg {
-        color: var(--text) !important; fill: var(--text) !important;
+
+    [data-testid="stTextInput"] > div,
+    [data-testid="stTextArea"] > div > div,
+    [data-testid="stSelectbox"] > div > div {
+        background: rgba(0, 0, 0, 0.35) !important;
+        border: 1px solid var(--border-strong) !important;
+        border-radius: 10px !important;
+        transition: border-color 0.2s ease;
     }
 
-    /* Primary Buttons */
+    [data-testid="stTextInput"] input,
+    [data-testid="stTextArea"] textarea {
+        background: transparent !important;
+        color: var(--text) !important;
+        -webkit-text-fill-color: var(--text) !important;
+        caret-color: var(--text) !important;
+        padding: 12px 16px !important;
+    }
+    [data-testid="stTextInput"] input::placeholder,
+    [data-testid="stTextArea"] textarea::placeholder {
+        color: var(--muted) !important;
+        -webkit-text-fill-color: var(--muted) !important;
+        opacity: 1 !important;
+    }
+
+    [data-testid="stTextInput"] > div:focus-within,
+    [data-testid="stTextArea"] > div > div:focus-within,
+    [data-testid="stSelectbox"] > div > div:focus-within {
+        border-color: var(--primary) !important;
+        box-shadow: 0 0 0 3px var(--primary-glow) !important;
+    }
+
+    [data-testid="stSelectbox"] * {
+        color: var(--text) !important;
+    }
+
+    /* Hide password eye icon inside the input container to keep the field clean */
+    [data-testid="stTextInput"] [data-baseweb="base-input"] svg {
+        fill: var(--muted) !important;
+    }
+
+    /* Primary Buttons — always aligned to the start (left) of their container */
     .stButton > button {
         background: linear-gradient(135deg, var(--primary), var(--accent)) !important;
         color: #ffffff !important; border: none !important; border-radius: 10px !important;
@@ -231,10 +257,16 @@ def apply_theme() -> None:
     button[data-baseweb="tab"][aria-selected="true"] {
         color: #fff !important; font-weight: 600; border-bottom: 3px solid var(--primary) !important;
     }
-    
+
     div[data-testid="stDataFrame"] {
         border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
     }
+
+    /* Results markdown styling inside bordered containers */
+    [data-testid="stMarkdownContainer"] h1 { font-size: 1.6rem; margin-top: 0.5rem; }
+    [data-testid="stMarkdownContainer"] h2 { font-size: 1.25rem; margin-top: 1.25rem; }
+    [data-testid="stMarkdownContainer"] h3 { font-size: 1.05rem; margin-top: 1rem; }
+    [data-testid="stMarkdownContainer"] li { line-height: 1.55; }
 
     @media (max-width: 900px) {
         .block-container { padding: 1.5rem 1rem 3rem; }
@@ -351,12 +383,13 @@ def render_sidebar() -> tuple[str, str]:
             else:
                 st.caption("List ID could not be detected from this value.")
 
-        if st.button("Validate ClickUp Connection", use_container_width=True):
-            result = fetch_clickup_list(sidebar_list_id, sidebar_token)
-            if result["ok"]:
-                st.success(f"Connected to {result['name']}")
-            else:
-                st.error(f"Connection failed: {result['error']}")
+        with st.container(horizontal=True):
+            if st.button("Validate ClickUp Connection"):
+                result = fetch_clickup_list(sidebar_list_id, sidebar_token)
+                if result["ok"]:
+                    st.success(f"Connected to {result['name']}")
+                else:
+                    st.error(f"Connection failed: {result['error']}")
 
     return sidebar_list_id, sidebar_token
 
@@ -379,7 +412,7 @@ def run_pipeline(title: str, description: str, criteria: str, coverage: str) -> 
     status_text = st.empty()
 
     status_text.markdown("Running review")
-    progress_bar.progress(33)
+    progress_bar.progress(20)
 
     result = qa_workflow(
         title,
@@ -389,7 +422,7 @@ def run_pipeline(title: str, description: str, criteria: str, coverage: str) -> 
     )
 
     status_text.markdown("Building outputs")
-    progress_bar.progress(66)
+    progress_bar.progress(65)
 
     st.session_state["review_result"] = result["review"]
     st.session_state["use_case"] = result["use_case"]
@@ -417,17 +450,18 @@ def render_workflow(sidebar_token: str) -> None:
             elif task_id:
                 st.caption("Task ID could not be detected from this value.")
 
-            if st.button("Fetch Story", use_container_width=True):
-                if not task_id:
-                    st.warning("Enter a ClickUp task first.")
-                else:
-                    result = fetch_clickup_task(task_id, sidebar_token)
-                    if result["ok"]:
-                        st.session_state["story_title"] = result["name"]
-                        st.session_state["story_description"] = result.get("description", "")
-                        st.success(f"Fetched {result['name']}")
+            with st.container(horizontal=True):
+                if st.button("Fetch Story"):
+                    if not task_id:
+                        st.warning("Enter a ClickUp task first.")
                     else:
-                        st.error(f"Fetch failed: {result['error']}")
+                        result = fetch_clickup_task(task_id, sidebar_token)
+                        if result["ok"]:
+                            st.session_state["story_title"] = result["name"]
+                            st.session_state["story_description"] = result.get("description", "")
+                            st.success(f"Fetched {result['name']}")
+                        else:
+                            st.error(f"Fetch failed: {result['error']}")
 
         with right:
             st.text_input(
@@ -462,9 +496,9 @@ def render_workflow(sidebar_token: str) -> None:
             )
 
         with action_col:
-            st.write("")
-            st.write("")
-            run_full = st.button("Run Full Pipeline", use_container_width=True)
+            st.caption("Run the full review → use case → test case pipeline.")
+            with st.container(horizontal=True):
+                run_full = st.button("Run Full Pipeline")
 
         if run_full:
             if not title or not description:
@@ -478,29 +512,33 @@ def render_workflow(sidebar_token: str) -> None:
         manual_review, manual_usecase, manual_cases = st.columns(3)
 
         with manual_review:
-            if st.button("Run Gap Analysis", use_container_width=True):
-                if not title or not description:
-                    st.warning("Story title and description are required.")
-                else:
-                    full_story = build_full_story(title, description, criteria)
-                    st.session_state["review_result"] = review_with_llm(
-                        title,
-                        full_story,
-                        criteria,
-                    )
-                    st.success("Gap analysis ready.")
+            st.caption("Review gaps, risks, and clarifying questions.")
+            with st.container(horizontal=True):
+                if st.button("Run Gap Analysis"):
+                    if not title or not description:
+                        st.warning("Story title and description are required.")
+                    else:
+                        full_story = build_full_story(title, description, criteria)
+                        st.session_state["review_result"] = review_with_llm(
+                            title,
+                            full_story,
+                            criteria,
+                        )
+                        st.success("Gap analysis ready.")
 
         with manual_usecase:
-            if st.button("Generate Use Case", use_container_width=True):
-                if not title or not description:
-                    st.warning("Story title and description are required.")
-                else:
-                    st.session_state["use_case"] = build_use_case_from_story(
-                        title,
-                        description,
-                        criteria,
-                    )
-                    st.success("Use case ready.")
+            st.caption("Structured use case with flows and actors.")
+            with st.container(horizontal=True):
+                if st.button("Generate Use Case"):
+                    if not title or not description:
+                        st.warning("Story title and description are required.")
+                    else:
+                        st.session_state["use_case"] = build_use_case_from_story(
+                            title,
+                            description,
+                            criteria,
+                        )
+                        st.success("Use case ready.")
 
         with manual_cases:
             manual_coverage = st.selectbox(
@@ -509,22 +547,23 @@ def render_workflow(sidebar_token: str) -> None:
                 index=1,
                 key="manual_coverage",
             )
-            if st.button("Generate Test Cases", use_container_width=True):
-                if not title and not description:
-                    st.warning("Story title or description is required.")
-                else:
-                    criteria_source = criteria or f"{title}\n{description}"
-                    cases = simple_testcases_from_criteria(
-                        title or "Story",
-                        criteria_source,
-                        coverage=manual_coverage,
-                    )
-                    st.session_state["cases"] = cases
-                    st.session_state["traceability_matrix"] = build_traceability_matrix(
-                        criteria_source,
-                        cases,
-                    )
-                    st.success(f"Generated {len(cases)} test cases.")
+            with st.container(horizontal=True):
+                if st.button("Generate Test Cases"):
+                    if not title and not description:
+                        st.warning("Story title or description is required.")
+                    else:
+                        criteria_source = criteria or f"{title}\n{description}"
+                        cases = simple_testcases_from_criteria(
+                            title or "Story",
+                            criteria_source,
+                            coverage=manual_coverage,
+                        )
+                        st.session_state["cases"] = cases
+                        st.session_state["traceability_matrix"] = build_traceability_matrix(
+                            criteria_source,
+                            cases,
+                        )
+                        st.success(f"Generated {len(cases)} test cases.")
 
 
 def render_results() -> None:
@@ -539,38 +578,50 @@ def render_results() -> None:
     if review:
         with st.container(border=True):
             st.markdown("## Gap Analysis")
-            st.text_area("Review Output", value=review, height=220, disabled=True)
+            summary = review_gap_summary(review)
+            if summary:
+                st.caption(summary)
+            st.markdown(review, unsafe_allow_html=False)
 
     if use_case:
         with st.container(border=True):
             st.markdown("## Use Case")
-            st.text_area("Use Case Draft", value=use_case, height=240, disabled=True)
+            st.markdown(use_case, unsafe_allow_html=False)
 
     if cases:
         with st.container(border=True):
             st.markdown(f"## Test Cases ({len(cases)} total)")
             summary = summarize_test_cases(cases)
             auto_count = summary["automation"].get("AUTOMATED", 0)
+            partial_auto = summary["automation"].get("PARTIAL_AUTOMATION", 0)
             high_priority = summary["priorities"].get("P0", 0) + summary["priorities"].get("P1", 0)
+            manual_count = summary["automation"].get("MANUAL", 0)
 
-            metric_1, metric_2, metric_3 = st.columns(3)
+            metric_1, metric_2, metric_3, metric_4 = st.columns(4)
             metric_1.metric("Total", len(cases))
-            metric_2.metric("Automated", f"{auto_count}/{len(cases)}")
+            metric_2.metric("Automated", f"{auto_count + partial_auto}/{len(cases)}")
             metric_3.metric("P0/P1", high_priority)
+            metric_4.metric("Manual", manual_count)
 
             st.markdown("### Coverage By Type")
-            type_columns = st.columns(max(len(summary["types"]), 1))
-            for index, (test_type, count) in enumerate(summary["types"].items()):
-                with type_columns[index]:
-                    st.metric(test_type, count)
+            type_counts = summary["types"]
+            if type_counts:
+                type_columns = st.columns(max(len(type_counts), 1))
+                ordered_types = sorted(type_counts, key=lambda t: (-type_counts[t], t))
+                for index, test_type in enumerate(ordered_types):
+                    with type_columns[index]:
+                        st.metric(test_type, type_counts[test_type])
 
             if st.session_state.get("traceability_matrix"):
                 st.markdown("### Traceability")
+                matrix = st.session_state["traceability_matrix"]
                 st.dataframe(
-                    st.session_state["traceability_matrix"],
-                    use_container_width=True,
+                    matrix,
+                    width="stretch",
                     hide_index=True,
                 )
+                covered = sum(1 for row in matrix if row.get("Coverage Count", 0) > 0)
+                st.caption(f"{covered}/{len(matrix)} requirements linked to at least one test case.")
 
             st.markdown("### Detailed Cases")
             for index, case in enumerate(cases, 1):
@@ -593,17 +644,18 @@ def render_results() -> None:
                         st.markdown("### Expected Result")
                         st.write(case.get("Expected Result", "N/A"))
                         st.markdown("### Reference")
-                        st.write(case.get("Reference", "N/A"))
+                        st.write(case.get("Reference", "N/A") or "—")
 
                     st.markdown("### Test Steps")
                     st.write(case.get("Test Steps", "N/A"))
 
             export_col, _, _ = st.columns([1, 1, 1])
             with export_col:
-                if st.button("Export CSV", use_container_width=True):
-                    output_path = "generated_testcases.csv"
-                    write_testcases_csv(cases, output_path)
-                    st.success(f"Exported to {output_path}")
+                with st.container(horizontal=True):
+                    if st.button("Export CSV"):
+                        output_path = "generated_testcases.csv"
+                        write_testcases_csv(cases, output_path)
+                        st.success(f"Exported to {output_path}")
 
 
 def render_publish() -> None:
@@ -618,26 +670,27 @@ def render_publish() -> None:
             value=st.session_state.get("task_id", ""),
         )
 
-        if st.button("Publish Approved Cases", use_container_width=True):
-            if st.session_state.get("dry_run"):
-                st.info("Dry run is enabled. Nothing was published.")
-                return
+        with st.container(horizontal=True):
+            if st.button("Publish Approved Cases"):
+                if st.session_state.get("dry_run"):
+                    st.info("Dry run is enabled. Nothing was published.")
+                    return
 
-            if not parent_task:
-                st.warning("Parent Task ID is required.")
-                return
+                if not parent_task:
+                    st.warning("Parent Task ID is required.")
+                    return
 
-            content = "\n\n".join(
-                [
-                    f"### {case['TC ID']}\n{case['Test Case Title']}\nExpected: {case['Expected Result']}"
-                    for case in st.session_state.get("cases", [])
-                ]
-            )
-            response = create_clickup_subtask(parent_task, subtask_title, content)
-            if response["ok"]:
-                st.success(f"Created subtask: {response.get('task_url', response.get('task_id', 'OK'))}")
-            else:
-                st.error(f"Publish failed: {response['error']}")
+                content = "\n\n".join(
+                    [
+                        f"### {case['TC ID']}\n{case['Test Case Title']}\nExpected: {case['Expected Result']}"
+                        for case in st.session_state.get("cases", [])
+                    ]
+                )
+                response = create_clickup_subtask(parent_task, subtask_title, content)
+                if response["ok"]:
+                    st.success(f"Created subtask: {response.get('task_url', response.get('task_id', 'OK'))}")
+                else:
+                    st.error(f"Publish failed: {response['error']}")
 
 
 apply_theme()

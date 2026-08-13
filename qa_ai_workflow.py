@@ -4,7 +4,7 @@ from typing import Any, Dict, List
 
 from reviewer_agent import review_with_llm
 from testcase_writer import simple_testcases_from_criteria
-from usecase_writer import generate_use_case
+from usecase_writer import build_use_case_from_story_llm
 
 
 def _split_criteria(criteria: str) -> List[str]:
@@ -15,26 +15,8 @@ def _split_criteria(criteria: str) -> List[str]:
 
 
 def build_use_case_from_story(title: str, description: str, criteria: str) -> str:
-    steps = _split_criteria(criteria)
-    if not steps:
-        steps = [
-            "User initiates the primary action",
-            "System validates the request",
-            "System completes the requested flow and provides feedback",
-        ]
-
-    return generate_use_case(
-        title=title,
-        actor="Primary Actor",
-        description=description or "User performs the target business flow.",
-        preconditions="User has valid access to the relevant entry point and required data is available.",
-        postconditions="The requested outcome is completed, confirmed, or the user is directed to a safe recovery path.",
-        basic_flow=steps,
-        alt_flows=[
-            "System rejects the action due to validation or authorization rules.",
-            "System recovers gracefully and offers a next step for the user.",
-        ],
-    )
+    """Generate a structured use case, using an LLM when a provider is available."""
+    return build_use_case_from_story_llm(title, description, criteria)
 
 
 def qa_workflow(
